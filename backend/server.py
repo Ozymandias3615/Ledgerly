@@ -271,6 +271,18 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/health/db")
+async def health_db():
+    """Runs a real query, unlike /health. Called daily by keep-alive.yml so
+    Atlas doesn't pause the free cluster after 30 days without activity."""
+    try:
+        await asyncio.wait_for(db.users.find_one({}, {"_id": 1}), timeout=10)
+    except Exception:
+        logging.getLogger(__name__).exception("Database health check failed")
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return {"status": "ok", "database": "ok"}
+
+
 # ---- Utilities ----
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
