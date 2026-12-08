@@ -13,7 +13,7 @@ export default function ResetPasswordResultModal({ email, password, onClose }) {
 
   return (
     <Modal title="Temporary password set" onClose={onClose}>
-      <p className="muted" style={{ marginTop: 0 }}>
+      <p className="muted">
         Share this with <strong>{email}</strong> so they can sign back in. It's shown only this once — it isn't
         stored anywhere and can't be retrieved again. Their existing sessions have been signed out.
       </p>
@@ -26,7 +26,7 @@ export default function ResetPasswordResultModal({ email, password, onClose }) {
       <p className="muted" style={{ fontSize: "0.75rem", marginTop: "0.75rem", marginBottom: 0 }}>
         Recommend they change it once they're back in.
       </p>
-      <div className="field-row" style={{ justifyContent: "flex-end", marginTop: "1.25rem" }}>
+      <div className="modal-actions">
         <button className="btn btn-primary" onClick={onClose}>Done</button>
       </div>
     </Modal>

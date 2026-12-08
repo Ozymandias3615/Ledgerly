@@ -34,7 +34,7 @@ export default function SetPasswordModal({ onClose }) {
 
   return (
     <Modal title="Set a password" onClose={onClose}>
-      <p className="muted" style={{ marginTop: 0 }}>
+      <p className="muted">
         Adds email + password as a second way into this admin panel, alongside Google sign-in.
       </p>
       <form onSubmit={submit}>
@@ -57,7 +57,7 @@ export default function SetPasswordModal({ onClose }) {
           style={{ marginBottom: "1rem" }}
         />
         {error && <p className="error-text">{error}</p>}
-        <div className="field-row" style={{ justifyContent: "flex-end" }}>
+        <div className="modal-actions">
           <button type="button" className="btn btn-outline" onClick={onClose}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? "Saving…" : "Set password"}</button>
         </div>

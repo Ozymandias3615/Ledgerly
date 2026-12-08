@@ -1,11 +1,7 @@
 import { useEffect, useState } from "react";
 import api from "../lib/api";
-
-function formatDateTime(iso) {
-  return new Date(iso).toLocaleString(undefined, {
-    year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-  });
-}
+import { formatDateTime } from "../lib/format";
+import PageHeader from "../components/PageHeader";
 
 const actionLabels = {
   set_own_password: "Set own password",
@@ -16,6 +12,15 @@ const actionLabels = {
   reset_ai_quota: "Reset AI quota",
   transfer_ownership: "Transferred ownership",
   revoke_invite: "Revoked invite",
+  resolve_support_thread: "Resolved support thread",
+};
+
+const actionTones = {
+  delete_user: "badge-red",
+  reset_password: "badge-amber",
+  revoke_sessions: "badge-amber",
+  revoke_invite: "badge-amber",
+  transfer_ownership: "badge-amber",
 };
 
 function describeDetails(entry) {
@@ -43,13 +48,9 @@ export default function AuditLogScreen() {
 
   return (
     <div>
-      <div className="page-header">
-        <div className="eyebrow">Internal</div>
-        <h1 className="page-title">Audit log</h1>
-        <p className="page-subtitle">Every state-changing action taken from this admin panel</p>
-      </div>
+      <PageHeader title="Audit log" subtitle="Changes made from this admin app" />
 
-      <div className="card">
+      <div className="card table-wrap">
         <table>
           <thead>
             <tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th><th>Details</th></tr>
@@ -61,11 +62,11 @@ export default function AuditLogScreen() {
               <tr><td colSpan={5} className="empty-row">No admin actions recorded yet.</td></tr>
             ) : entries.map((e) => (
               <tr key={e.id}>
-                <td className="muted" style={{ whiteSpace: "nowrap" }}>{formatDateTime(e.timestamp)}</td>
+                <td className="muted">{formatDateTime(e.timestamp)}</td>
                 <td>{e.admin_name || e.admin_email}</td>
-                <td><span className="badge">{actionLabels[e.action] || e.action}</span></td>
-                <td className="muted">{e.target_label || e.target_id}</td>
-                <td className="muted">{describeDetails(e)}</td>
+                <td><span className={`badge ${actionTones[e.action] || ""}`}>{actionLabels[e.action] || e.action}</span></td>
+                <td className="wrap">{e.target_label || e.target_id}</td>
+                <td className="wrap muted">{describeDetails(e)}</td>
               </tr>
             ))}
           </tbody>

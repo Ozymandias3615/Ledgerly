@@ -1,26 +1,25 @@
 import { useEffect, useState } from "react";
-import { ArrowsClockwise, Key, MagnifyingGlass, PencilSimple, SignOut, Trash } from "@phosphor-icons/react";
+import { ArrowsClockwise, GoogleLogo, Key, MagnifyingGlass, Pulse, SignOut, Trash, UserPlus, Users, CalendarCheck } from "@phosphor-icons/react";
 import api from "../lib/api";
 import { toast } from "../lib/toast";
+import { daysAgo, formatDate, formatRelative, plural, rowProps } from "../lib/format";
+import Avatar from "../components/Avatar";
+import PageHeader from "../components/PageHeader";
+import StatCard from "../components/StatCard";
 import Modal from "../components/Modal";
 import ConfirmModal from "../components/ConfirmModal";
 import ResetPasswordResultModal from "../components/ResetPasswordResultModal";
 
-function formatDate(iso) {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-}
+const within = (iso, days) => Boolean(iso) && daysAgo(iso) < days;
 
-// Counts calendar days, so 11pm last night reads as "Yesterday", not "Today".
-function formatRelative(iso, empty = "Never") {
-  if (!iso) return empty;
-  const then = new Date(iso);
-  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 86400000);
-  const time = then.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  if (days <= 0) return `Today, ${time}`;
-  if (days === 1) return `Yesterday, ${time}`;
-  if (days < 30) return `${days}d ago`;
-  return formatDate(iso);
+function SignInMethod({ provider }) {
+  const isGoogle = /google|firebase/i.test(provider || "");
+  return (
+    <span className="inline muted">
+      {isGoogle ? <GoogleLogo size={15} weight="bold" /> : <Key size={15} />}
+      {isGoogle ? "Google" : provider ? provider[0].toUpperCase() + provider.slice(1) : "Unknown"}
+    </span>
+  );
 }
 
 const METHOD_LABELS = { password: "password", google: "Google" };
@@ -51,13 +50,14 @@ function UserDetailModal({ userId, onClose, onChanged }) {
     try {
       await api.put(`/admin/users/${userId}`, { name, email });
       toast.success("Account updated");
+      refreshDetail();
       onChanged();
     } catch (err) {
       toast.error(err.response?.data?.detail || "Failed to update account");
     }
   };
 
-  const refreshSessions = () =>
+  const refreshDetail = () =>
     api.get(`/admin/users/${userId}`).then(({ data }) => setDetail(data)).catch(() => {});
 
   const confirmRevoke = async () => {
@@ -65,7 +65,7 @@ function UserDetailModal({ userId, onClose, onChanged }) {
     try {
       await api.post(`/admin/users/${userId}/revoke-sessions`);
       toast.success("Signed out of every device");
-      refreshSessions();
+      refreshDetail();
     } catch {
       toast.error("Failed to revoke sessions");
     }
@@ -76,7 +76,7 @@ function UserDetailModal({ userId, onClose, onChanged }) {
     try {
       const { data } = await api.post(`/admin/users/${userId}/reset-password`);
       setResetPassword(data.temporary_password);
-      refreshSessions();
+      refreshDetail();
     } catch (err) {
       toast.error(err.response?.data?.detail || "Failed to reset password");
     }
@@ -95,22 +95,35 @@ function UserDetailModal({ userId, onClose, onChanged }) {
   };
 
   return (
-    <Modal title="User detail" onClose={onClose}>
+    <Modal title="User details" onClose={onClose} variant="panel">
       {!detail ? (
         <p className="muted">Loading...</p>
       ) : (
         <>
-          <label className="field-label">Name</label>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} style={{ marginBottom: "0.75rem" }} />
-          <label className="field-label">Email</label>
-          <div className="field-row">
-            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-            <button className="btn btn-outline" onClick={saveDetails}><PencilSimple size={14} /> Save</button>
+          <div className="panel-hero">
+            <Avatar name={detail.user.name || detail.user.email} size="lg" />
+            <div className="truncate">
+              <div className="panel-hero-name truncate">{detail.user.name || detail.user.email}</div>
+              <SignInMethod provider={detail.user.auth_provider} />
+            </div>
           </div>
-          <p className="muted" style={{ marginTop: "0.5rem", marginBottom: 0 }}>{detail.user.auth_provider} · Joined {formatDate(detail.user.created_at)}</p>
-          <p className="muted" style={{ marginTop: "0.15rem", fontSize: "0.75rem" }}>
-            Last login: {formatRelative(detail.user.last_login_at, "not recorded yet")} · Last active: {formatRelative(detail.last_active)}
-          </p>
+          <dl className="facts">
+            <div><dt>Joined</dt><dd>{formatDate(detail.user.created_at)}</dd></div>
+            <div><dt>Last login</dt><dd>{formatRelative(detail.user.last_login_at, "Not recorded yet")}</dd></div>
+            <div><dt>Last active</dt><dd>{formatRelative(detail.last_active)}</dd></div>
+          </dl>
+
+          <form className="modal-section" onSubmit={(e) => { e.preventDefault(); saveDetails(); }}>
+            <div className="field">
+              <label className="field-label" htmlFor="user-name">Name</label>
+              <input id="user-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
+            </div>
+            <label className="field-label" htmlFor="user-email">Email</label>
+            <div className="field-row">
+              <input id="user-email" className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+              <button type="submit" className="btn btn-outline" disabled={name === (detail.user.name || "") && email === (detail.user.email || "")}>Save</button>
+            </div>
+          </form>
 
           <div className="modal-section">
             <div className="modal-section-label">Businesses</div>
@@ -120,7 +133,7 @@ function UserDetailModal({ userId, onClose, onChanged }) {
               detail.memberships.map((m) => (
                 <div key={m.membership_id} className="list-row">
                   <span>{m.business_name || m.business_id}</span>
-                  <span className="badge">{m.role}</span>
+                  <span className="badge cap">{m.role}</span>
                 </div>
               ))
             )}
@@ -128,12 +141,12 @@ function UserDetailModal({ userId, onClose, onChanged }) {
 
           <div className="modal-section">
             <div className="modal-section-label">Ledgerly Personal</div>
-            <div className="stat-mini-grid">
-              <div><div className="stat-mini-value">{detail.personal_counts.transactions}</div><div className="stat-mini-label">Txns</div></div>
-              <div><div className="stat-mini-value">{detail.personal_counts.budgets}</div><div className="stat-mini-label">Budgets</div></div>
-              <div><div className="stat-mini-value">{detail.personal_counts.bills}</div><div className="stat-mini-label">Bills</div></div>
-              <div><div className="stat-mini-value">{detail.personal_counts.goals}</div><div className="stat-mini-label">Goals</div></div>
-            </div>
+            <dl className="facts four">
+              <div><dt>Transactions</dt><dd>{detail.personal_counts.transactions}</dd></div>
+              <div><dt>Budgets</dt><dd>{detail.personal_counts.budgets}</dd></div>
+              <div><dt>Bills</dt><dd>{detail.personal_counts.bills}</dd></div>
+              <div><dt>Goals</dt><dd>{detail.personal_counts.goals}</dd></div>
+            </dl>
           </div>
 
           <div className="modal-section">
@@ -147,24 +160,35 @@ function UserDetailModal({ userId, onClose, onChanged }) {
                     {formatRelative(l.created_at)}
                     <span className="muted"> · {l.app}{METHOD_LABELS[l.method] ? `, ${METHOD_LABELS[l.method]}` : ""}</span>
                   </span>
-                  <span className="muted" style={{ fontSize: "0.75rem" }}>{loginStatus(l)}</span>
+                  <span className="muted small">{loginStatus(l)}</span>
                 </div>
               ))
             )}
           </div>
 
-          <div className="modal-section row-between">
-            <span className="muted">{detail.active_sessions} active session(s)</span>
-            <button className="btn btn-outline" onClick={() => setPendingRevoke(true)}><SignOut size={14} /> Revoke all sessions</button>
-          </div>
-
-          <div className="modal-section row-between">
-            <span className="muted">Locked out? Set a temporary password for them.</span>
-            <button className="btn btn-outline" onClick={() => setPendingReset(true)}><Key size={14} /> Reset password</button>
-          </div>
-
-          <div className="divider">
-            <button className="btn btn-destructive" onClick={() => setPendingDelete(true)}><Trash size={14} /> Delete account</button>
+          <div className="modal-section">
+            <div className="modal-section-label">Manage account</div>
+            <div className="action-row">
+              <div>
+                <div className="action-title">Sessions</div>
+                <div className="muted small">{plural(detail.active_sessions, "active session")}</div>
+              </div>
+              <button type="button" className="btn btn-outline" onClick={() => setPendingRevoke(true)}><SignOut size={15} /> Revoke all sessions</button>
+            </div>
+            <div className="action-row">
+              <div>
+                <div className="action-title">Password</div>
+                <div className="muted small">Set a temporary one if they're locked out</div>
+              </div>
+              <button type="button" className="btn btn-outline" onClick={() => setPendingReset(true)}><Key size={15} /> Reset password</button>
+            </div>
+            <div className="action-row">
+              <div>
+                <div className="action-title">Delete account</div>
+                <div className="muted small">Permanent, including their data</div>
+              </div>
+              <button type="button" className="btn btn-destructive" onClick={() => setPendingDelete(true)}><Trash size={15} /> Delete</button>
+            </div>
           </div>
         </>
       )}
@@ -235,70 +259,76 @@ export default function UsersScreen() {
 
   return (
     <div>
-      <div className="page-header">
-        <div className="eyebrow">Internal</div>
-        <h1 className="page-title">Admin</h1>
-        <p className="page-subtitle">Manage users and businesses, and check on system health</p>
+      <PageHeader title="Users" subtitle="Everyone with a Ledgerly account" />
+
+      <div className="stat-grid">
+        <StatCard label="Accounts" value={loading ? "–" : users.length} Icon={Users} />
+        <StatCard label="Active today" value={loading ? "–" : users.filter((u) => within(u.last_active, 1)).length} Icon={Pulse} />
+        <StatCard label="Active in the last 7 days" value={loading ? "–" : users.filter((u) => within(u.last_active, 7)).length} Icon={CalendarCheck} />
+        <StatCard label="Joined in the last 30 days" value={loading ? "–" : users.filter((u) => within(u.created_at, 30)).length} Icon={UserPlus} />
       </div>
 
-      <div className="toolbar">
-        <span className="muted">{loading ? "Loading..." : `${filtered.length} of ${users.length} account(s)`}</span>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+      <div className="card">
+        <div className="toolbar">
           <div className="filter-tabs">
             {PRODUCT_FILTERS.map((f) => (
               <button
                 key={f.key}
                 type="button"
                 className={`filter-tab${productFilter === f.key ? " active" : ""}`}
+                aria-pressed={productFilter === f.key}
                 onClick={() => setProductFilter(f.key)}
               >
                 {f.label}
               </button>
             ))}
           </div>
-          <div className="search-wrap">
-            <MagnifyingGlass size={16} className="search-icon" />
-            <input className="input" placeholder="Search by name, email, business" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <div className="toolbar-group">
+            <div className="search-wrap">
+              <MagnifyingGlass size={16} className="search-icon" />
+              <input className="input" aria-label="Search users" placeholder="Search name, email or business" value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            <button type="button" className="btn btn-outline" onClick={load} disabled={loading} title="Refresh" aria-label="Refresh" data-testid="users-refresh-button">
+              <ArrowsClockwise size={16} className={loading ? "spin" : undefined} />
+            </button>
           </div>
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={load}
-            disabled={loading}
-            title="Refresh"
-            data-testid="users-refresh-button"
-          >
-            <ArrowsClockwise size={14} className={loading ? "spin" : undefined} />
-          </button>
         </div>
-      </div>
-
-      <div className="card">
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th><th>Email</th><th>Business</th><th>Personal</th><th>Sign-in method</th><th>Joined</th><th>Last login</th><th>Last active</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr><td colSpan={8} className="empty-row">Loading...</td></tr>
-            ) : filtered.length === 0 ? (
-              <tr><td colSpan={8} className="empty-row">No users found.</td></tr>
-            ) : filtered.map((u) => (
-              <tr key={u.user_id} className="clickable" onClick={() => setSelected(u.user_id)}>
-                <td>{u.name || "—"}</td>
-                <td className="muted">{u.email}</td>
-                <td className="muted">{u.has_business ? (u.business_name || "Business") : "—"}</td>
-                <td className="muted">{u.has_personal ? "✓ Personal" : "—"}</td>
-                <td><span className="badge">{u.auth_provider || "unknown"}</span></td>
-                <td className="muted">{formatDate(u.created_at)}</td>
-                <td className="muted">{formatRelative(u.last_login_at, "—")}</td>
-                <td className="muted">{formatRelative(u.last_active)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr><th>User</th><th>Uses</th><th>Sign-in</th><th>Joined</th><th>Last login</th><th>Last active</th></tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={6} className="empty-row">Loading...</td></tr>
+              ) : filtered.length === 0 ? (
+                <tr><td colSpan={6} className="empty-row">No users match this search.</td></tr>
+              ) : filtered.map((u) => (
+                <tr key={u.user_id} {...rowProps(() => setSelected(u.user_id))}>
+                  <td>
+                    <div className="identity">
+                      <Avatar name={u.name || u.email} />
+                      <div className="truncate">
+                        <div className="identity-name truncate">{u.name || "—"}</div>
+                        <div className="identity-sub truncate">{u.email}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <span className="inline">
+                      {u.has_business && <span className="badge badge-blue" title={u.business_name || undefined}><span className="truncate" style={{ maxWidth: "8rem" }}>{u.business_name || "Business"}</span></span>}
+                      {u.has_personal && <span className="badge">Personal</span>}
+                    </span>
+                  </td>
+                  <td><SignInMethod provider={u.auth_provider} /></td>
+                  <td className="muted">{formatDate(u.created_at)}</td>
+                  <td className="muted">{formatRelative(u.last_login_at, "—")}</td>
+                  <td><span className="inline"><span className={`dot${within(u.last_active, 7) ? " on" : ""}`} />{formatRelative(u.last_active)}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {selected && <UserDetailModal userId={selected} onClose={() => setSelected(null)} onChanged={load} />}

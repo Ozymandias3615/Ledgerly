@@ -114,17 +114,25 @@ export default function LoginScreen() {
 
   return (
     <div className="login-screen">
+      <div className="login-brand">
+        <div className="brand">
+          <img src="/icon-192.png" alt="" className="brand-mark" />
+          <div className="brand-name">Ledgerly <span>Admin</span></div>
+        </div>
+        <p className="login-statement">Every account, on one page.</p>
+      </div>
+      <main className="login-form-side">
       <div className="login-card">
-        <img src="/icon-192.png" alt="Ledgerly" className="brand-mark" style={{ margin: "0 auto" }} />
-        <div className="login-heading">Ledgerly Admin</div>
-        <p className="login-sub">Sign in with an authorized account.</p>
+        <h1 className="login-heading">Sign in</h1>
+        <p className="login-sub">Use an account with admin access.</p>
         <div ref={googleButtonRef} className="google-btn-container" />
 
         <div className="or-divider">or email</div>
 
-        <form onSubmit={handlePasswordSubmit} style={{ textAlign: "left" }}>
-          <label className="field-label">Email</label>
+        <form onSubmit={handlePasswordSubmit}>
+          <label className="field-label" htmlFor="login-email">Email</label>
           <input
+            id="login-email"
             className="input"
             type="email"
             autoComplete="username"
@@ -133,8 +141,9 @@ export default function LoginScreen() {
             required
             style={{ marginBottom: "0.75rem" }}
           />
-          <label className="field-label">Password</label>
+          <label className="field-label" htmlFor="login-password">Password</label>
           <input
+            id="login-password"
             className="input"
             type="password"
             autoComplete="current-password"
@@ -143,13 +152,14 @@ export default function LoginScreen() {
             required
             style={{ marginBottom: "1rem" }}
           />
-          <button type="submit" className="btn btn-primary" style={{ width: "100%", justifyContent: "center" }} disabled={loading}>
+          <button type="submit" className="btn btn-primary btn-block" disabled={loading}>
             {loading ? "Signing in…" : "Sign in"}
           </button>
         </form>
 
-        {error && <p className="error-text">{error}</p>}
+        {error && <p className="error-text" role="alert">{error}</p>}
       </div>
+      </main>
     </div>
   );
 }

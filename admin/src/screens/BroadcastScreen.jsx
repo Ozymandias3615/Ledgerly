@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Megaphone } from "@phosphor-icons/react";
+import { Bell, Megaphone } from "@phosphor-icons/react";
 import api from "../lib/api";
 import { toast } from "../lib/toast";
+import PageHeader from "../components/PageHeader";
 import ConfirmModal from "../components/ConfirmModal";
 
 export default function BroadcastScreen() {
@@ -31,15 +32,13 @@ export default function BroadcastScreen() {
 
   return (
     <div>
-      <div className="page-header">
-        <div className="eyebrow">Internal</div>
-        <h1 className="page-title">Broadcast</h1>
-        <p className="page-subtitle">Send an announcement to every user's notification bell, plus a push to any subscribed device</p>
-      </div>
+      <PageHeader title="Broadcast" subtitle="Send an announcement to every user's notifications, and to devices with push turned on" />
 
-      <div className="card card-pad" style={{ maxWidth: "32rem" }}>
-        <label className="field-label">Title</label>
+      <div className="two-col">
+      <div className="card card-pad">
+        <label className="field-label" htmlFor="broadcast-title">Title</label>
         <input
+          id="broadcast-title"
           className="input"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
@@ -47,18 +46,20 @@ export default function BroadcastScreen() {
           maxLength={200}
           style={{ marginBottom: "0.75rem" }}
         />
-        <label className="field-label">Message (optional)</label>
+        <label className="field-label" htmlFor="broadcast-message">Message (optional)</label>
         <textarea
+          id="broadcast-message"
           className="input"
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           placeholder="More detail, if useful"
           maxLength={1000}
           rows={4}
-          style={{ marginBottom: "0.75rem", resize: "vertical" }}
+          style={{ marginBottom: "0.75rem" }}
         />
-        <label className="field-label">Link (optional)</label>
+        <label className="field-label" htmlFor="broadcast-link">Link (optional)</label>
         <input
+          id="broadcast-link"
           className="input"
           value={link}
           onChange={(e) => setLink(e.target.value)}
@@ -68,6 +69,22 @@ export default function BroadcastScreen() {
         <button className="btn btn-primary" disabled={!canSend || sending} onClick={() => setPendingSend(true)}>
           <Megaphone size={14} /> {sending ? "Sending…" : "Send broadcast"}
         </button>
+      </div>
+
+      <div className="card card-pad">
+        <h2 className="card-title">Preview</h2>
+        <p className="card-note">Roughly how it will look in their notifications</p>
+        <div className="preview-stage">
+          <div className="preview-item">
+            <Bell size={20} weight="duotone" />
+            <div>
+              <strong className={title.trim() ? undefined : "muted"}>{title.trim() || "Your title"}</strong>
+              {message.trim() && <div className="muted">{message.trim()}</div>}
+              <div className="muted small">Just now</div>
+            </div>
+          </div>
+        </div>
+      </div>
       </div>
 
       {pendingSend && (

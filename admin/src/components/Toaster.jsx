@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CheckCircle, WarningCircle } from "@phosphor-icons/react";
 import { subscribeToasts } from "../lib/toast";
 
 export default function Toaster() {
@@ -13,22 +14,11 @@ export default function Toaster() {
     });
   }, []);
 
-  if (items.length === 0) return null;
-
   return (
-    <div style={{ position: "fixed", bottom: "1.25rem", right: "1.25rem", display: "flex", flexDirection: "column", gap: "0.5rem", zIndex: 100 }}>
+    <div className="toaster" role="status" aria-live="polite">
       {items.map((t) => (
-        <div
-          key={t.id}
-          className="card card-pad"
-          style={{
-            fontSize: "0.85rem",
-            fontWeight: 600,
-            borderColor: t.type === "error" ? "hsl(var(--destructive))" : "hsl(var(--border))",
-            color: t.type === "error" ? "hsl(var(--destructive))" : "hsl(var(--foreground))",
-            boxShadow: "0 4px 16px rgba(0,0,0,0.12)",
-          }}
-        >
+        <div key={t.id} className={`toast${t.type === "error" ? " is-error" : ""}`}>
+          {t.type === "error" ? <WarningCircle size={18} weight="fill" /> : <CheckCircle size={18} weight="fill" />}
           {t.message}
         </div>
       ))}

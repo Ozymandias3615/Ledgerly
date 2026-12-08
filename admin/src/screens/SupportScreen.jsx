@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, CheckCircle, PaperPlaneTilt, Paperclip, File as FileIcon, X } from "@phosphor-icons/react";
+import { ArrowDown, ArrowLeft, ChatCircleText, CheckCircle, PaperPlaneTilt, Paperclip, File as FileIcon, X } from "@phosphor-icons/react";
 import api from "../lib/api";
 import { toast } from "../lib/toast";
+import Avatar from "../components/Avatar";
+import PageHeader from "../components/PageHeader";
 
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const ALLOWED_ATTACHMENT_TYPES = [
@@ -42,7 +44,7 @@ function Attachment({ message, onPreview }) {
         <a
           href={src}
           download={message.attachment_filename}
-          style={{ display: "flex", alignItems: "center", gap: "0.4rem", borderRadius: "0.4rem", border: "1px solid hsl(var(--border))", background: "hsl(var(--background))", padding: "0.4rem 0.6rem", fontSize: "0.75rem", textDecoration: "none", color: "inherit" }}
+          style={{ display: "flex", alignItems: "center", gap: "0.4rem", borderRadius: "0.4rem", border: "1px solid hsl(var(--border))", background: "hsl(var(--background))", padding: "0.4rem 0.6rem", fontSize: "0.75rem", textDecoration: "none", color: "hsl(var(--foreground))" }}
         >
           <FileIcon size={16} />
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{message.attachment_filename}</span>
@@ -59,7 +61,7 @@ function PreviewLightbox({ preview, onClose }) {
       onClick={onClose}
       style={{ position: "fixed", inset: 0, zIndex: 100, background: "rgba(0,0,0,0.8)", display: "flex", alignItems: "center", justifyContent: "center", padding: "2rem" }}
     >
-      <button type="button" onClick={onClose} style={{ position: "absolute", top: "1rem", right: "1rem", background: "none", border: "none", color: "rgba(255,255,255,0.8)", cursor: "pointer" }}>
+      <button type="button" aria-label="Close preview" onClick={onClose} style={{ position: "absolute", top: "1rem", right: "1rem", background: "none", border: "none", color: "rgba(255,255,255,0.8)", cursor: "pointer" }}>
         <X size={28} />
       </button>
       {preview.type === "image" ? (
@@ -73,32 +75,33 @@ function PreviewLightbox({ preview, onClose }) {
 
 function ThreadRow({ thread, active, onClick }) {
   const last = thread.last_message;
+  const name = thread.user_name || thread.user_email;
   return (
-    <div
-      className="clickable"
+    <button
+      type="button"
+      className={`thread${active ? " active" : ""}${thread.unread_by_admin ? " is-unread" : ""}`}
+      aria-current={active || undefined}
+      title={thread.user_email}
       onClick={onClick}
-      style={{
-        padding: "0.75rem 1rem",
-        borderBottom: "1px solid hsl(var(--border))",
-        background: active ? "hsl(var(--secondary))" : "transparent",
-        cursor: "pointer",
-      }}
     >
-      <div className="row-between">
-        <span style={{ fontWeight: 600, fontSize: "0.875rem" }}>{thread.user_name || thread.user_email}</span>
-        {thread.unread_by_admin && <span style={{ width: "0.5rem", height: "0.5rem", borderRadius: "50%", background: "hsl(var(--destructive))" }} />}
-      </div>
-      <div className="muted" style={{ fontSize: "0.75rem" }}>{thread.user_email}</div>
-      {last && (
-        <div className="muted" style={{ fontSize: "0.8rem", marginTop: "0.25rem", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-          {last.sender === "admin" ? "You: " : ""}{last.body || `📎 ${last.attachment_filename}`}
+      <Avatar name={name} />
+      <div className="thread-main">
+        <div className="row-between">
+          <span className="thread-name truncate">{name}</span>
+          <span className="thread-time">{timeLabel(thread.updated_at)}</span>
         </div>
-      )}
-      <div className="row-between" style={{ marginTop: "0.25rem" }}>
-        <span className="badge">{thread.status}</span>
-        <span className="muted" style={{ fontSize: "0.7rem" }}>{timeLabel(thread.updated_at)}</span>
+        <div className="row-between">
+          <span className="thread-last truncate">
+            {last ? `${last.sender === "admin" ? "You: " : ""}${last.body || `📎 ${last.attachment_filename}`}` : thread.user_email}
+          </span>
+          {thread.unread_by_admin ? (
+            <span className="dot unread" role="img" aria-label="Unread" />
+          ) : thread.status === "resolved" ? (
+            <CheckCircle size={15} weight="fill" style={{ color: "hsl(var(--success))", flexShrink: 0 }} aria-label="Resolved" />
+          ) : null}
+        </div>
       </div>
-    </div>
+    </button>
   );
 }
 
@@ -115,8 +118,8 @@ const NEAR_BOTTOM_PX = 80;
 
 function TypingBubble({ name }) {
   return (
-    <div style={{ display: "flex", justifyContent: "flex-start" }} aria-live="polite">
-      <div style={{ borderRadius: "0.5rem", padding: "0.55rem 0.75rem", background: "hsl(var(--secondary))", color: "hsl(var(--secondary-foreground))" }} title={`${name} is typing`}>
+    <div className="message" aria-live="polite">
+      <div className="bubble" title={`${name} is typing`}>
         <span className="typing-dots" aria-label={`${name} is typing`}><span /><span /><span /></span>
       </div>
     </div>
@@ -240,6 +243,12 @@ export default function SupportScreen() {
     loadThreads(status);
   };
 
+  const closeThread = () => {
+    setSelectedId(null);
+    selectedIdRef.current = null;
+    setDetail(null);
+  };
+
   const openThread = (threadId) => {
     setSelectedId(threadId);
     selectedIdRef.current = threadId;
@@ -326,15 +335,11 @@ export default function SupportScreen() {
 
   return (
     <div>
-      <div className="page-header">
-        <div className="eyebrow">Internal</div>
-        <h1 className="page-title">Support</h1>
-        <p className="page-subtitle">Conversations started by users from inside the app</p>
-      </div>
+      <PageHeader title="Support" subtitle="Conversations users start from inside the apps" />
 
-      <div className="card" style={{ display: "flex", height: "70vh", overflow: "hidden" }}>
-        <div style={{ width: "20rem", flexShrink: 0, borderRight: "1px solid hsl(var(--border))", overflowY: "auto", display: "flex", flexDirection: "column" }}>
-          <div style={{ padding: "0.75rem", borderBottom: "1px solid hsl(var(--border))" }}>
+      <div className={`card inbox${selectedId ? " has-selection" : ""}`}>
+        <div className="inbox-list">
+          <div className="inbox-filter">
             <div className="filter-tabs">
               {STATUS_FILTERS.map((f) => (
                 <button
@@ -348,57 +353,55 @@ export default function SupportScreen() {
               ))}
             </div>
           </div>
-          {threadsError ? (
-            <p className="muted" style={{ padding: "1rem", color: "hsl(var(--destructive))" }}>{threadsError}</p>
-          ) : !threads ? (
-            <p className="muted" style={{ padding: "1rem" }}>Loading...</p>
-          ) : threads.length === 0 ? (
-            <p className="muted" style={{ padding: "1rem" }}>No {statusFilter === "all" ? "" : statusFilter + " "}conversations.</p>
-          ) : (
-            threads.map((t) => (
-              <ThreadRow key={t.thread_id} thread={t} active={t.thread_id === selectedId} onClick={() => openThread(t.thread_id)} />
-            ))
-          )}
+          <div className="inbox-scroll">
+            {threadsError ? (
+              <p className="inbox-note error-text">{threadsError}</p>
+            ) : !threads ? (
+              <p className="inbox-note">Loading...</p>
+            ) : threads.length === 0 ? (
+              <p className="inbox-note">No {statusFilter === "all" ? "" : statusFilter + " "}conversations.</p>
+            ) : (
+              threads.map((t) => (
+                <ThreadRow key={t.thread_id} thread={t} active={t.thread_id === selectedId} onClick={() => openThread(t.thread_id)} />
+              ))
+            )}
+          </div>
         </div>
 
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
+        <div className="conversation">
           {!selectedId ? (
-            <div className="muted" style={{ margin: "auto" }}>Select a conversation</div>
+            <div className="empty-state"><ChatCircleText size={36} weight="duotone" />Choose a conversation to read and reply.</div>
           ) : detailError ? (
-            <p className="muted" style={{ padding: "1rem", color: "hsl(var(--destructive))" }}>{detailError}</p>
+            <p className="inbox-note error-text">{detailError}</p>
           ) : !detail ? (
-            <p className="muted" style={{ padding: "1rem" }}>Loading...</p>
+            <p className="inbox-note">Loading...</p>
           ) : (
             <>
-              <div className="row-between" style={{ padding: "0.75rem 1rem", borderBottom: "1px solid hsl(var(--border))" }}>
-                <div>
-                  <div style={{ fontWeight: 700 }}>{detail.thread.user_name || detail.thread.user_email}</div>
-                  <div className="muted" style={{ fontSize: "0.75rem" }}>{detail.thread.user_email}{detail.thread.subject ? ` · ${detail.thread.subject}` : ""}</div>
+              <div className="row-between conversation-head">
+                <div className="identity">
+                  <button type="button" className="icon-btn conversation-back" onClick={closeThread} aria-label="Back to conversations"><ArrowLeft size={18} /></button>
+                  <div className="truncate">
+                    <div className="thread-name truncate">{detail.thread.user_name || detail.thread.user_email}</div>
+                    <div className="muted small truncate">{detail.thread.user_email}{detail.thread.subject ? ` · ${detail.thread.subject}` : ""}</div>
+                  </div>
                 </div>
                 {detail.thread.status === "resolved" ? (
-                  <span className="badge">resolved</span>
+                  <span className="badge badge-green"><CheckCircle size={14} weight="fill" /> Resolved</span>
                 ) : (
-                  <button className="btn btn-outline" onClick={resolve}><CheckCircle size={14} /> Mark resolved</button>
+                  <button type="button" className="btn btn-outline" onClick={resolve}><CheckCircle size={15} /> Mark resolved</button>
                 )}
               </div>
 
-              <div style={{ flex: 1, minHeight: 0, position: "relative", display: "flex", flexDirection: "column" }}>
-              {/* minHeight: 0 is what lets this scroll - a flex child's default
-                  min-height is its content, so without it the list grew past
-                  the card and got clipped instead of scrolling. */}
-              <div ref={listRef} onScroll={onListScroll} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "1rem", display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+              <div className="messages-wrap">
+              <div ref={listRef} onScroll={onListScroll} className="messages">
                 {detail.messages.length === 0 ? (
                   <p className="muted">No messages yet.</p>
                 ) : (
                   detail.messages.map((m) => (
-                    <div key={m.message_id} style={{ display: "flex", justifyContent: m.sender === "admin" ? "flex-end" : "flex-start" }}>
-                      <div style={{
-                        maxWidth: "70%", borderRadius: "0.5rem", padding: "0.5rem 0.75rem",
-                        background: m.sender === "admin" ? "hsl(var(--primary))" : "hsl(var(--secondary))",
-                        color: m.sender === "admin" ? "hsl(var(--primary-foreground))" : "hsl(var(--secondary-foreground))",
-                      }}>
-                        <div style={{ fontSize: "0.7rem", opacity: 0.7, marginBottom: "0.15rem" }}>{m.sender === "user" ? detail.thread.user_name || detail.thread.user_email : m.sender_name} · {timeLabel(m.created_at)}</div>
-                        {m.body && <div style={{ fontSize: "0.875rem", whiteSpace: "pre-wrap" }}>{m.body}</div>}
+                    <div key={m.message_id} className={`message${m.sender === "admin" ? " mine" : ""}`}>
+                      <div className="message-meta">{m.sender === "user" ? detail.thread.user_name || detail.thread.user_email : m.sender_name} · {timeLabel(m.created_at)}</div>
+                      <div className="bubble">
+                        {m.body && <div className="bubble-text">{m.body}</div>}
                         <Attachment message={m} onPreview={setPreview} />
                       </div>
                     </div>
@@ -411,28 +414,27 @@ export default function SupportScreen() {
               {hasUnseenBelow && (
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn btn-primary btn-sm messages-new"
                   onClick={scrollToBottom}
-                  style={{ position: "absolute", bottom: "0.75rem", left: "50%", transform: "translateX(-50%)", borderRadius: "999px", fontSize: "0.75rem", padding: "0.35rem 0.8rem", boxShadow: "0 2px 8px rgba(0,0,0,0.15)" }}
                 >
                   <ArrowDown size={12} /> New messages
                 </button>
               )}
               </div>
 
-              <form onSubmit={send} style={{ borderTop: "1px solid hsl(var(--border))", padding: "0.75rem 1rem" }}>
+              <form onSubmit={send} className="composer">
                 {pendingAttachment && (
                   <div style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", borderRadius: "0.4rem", border: "1px solid hsl(var(--border))", background: "hsl(var(--secondary))", padding: "0.35rem 0.6rem", fontSize: "0.75rem", marginBottom: "0.5rem" }}>
                     <FileIcon size={14} />
                     <span style={{ maxWidth: "12rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{pendingAttachment.attachment_filename}</span>
-                    <button type="button" onClick={() => setPendingAttachment(null)} style={{ background: "none", border: "none", cursor: "pointer", padding: 0, display: "flex" }}>
+                    <button type="button" aria-label="Remove attachment" onClick={() => setPendingAttachment(null)} style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 0, display: "flex" }}>
                       <X size={14} />
                     </button>
                   </div>
                 )}
-                <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                <div className="composer-row">
                   <input ref={fileInputRef} type="file" accept={ALLOWED_ATTACHMENT_TYPES.join(",")} style={{ display: "none" }} onChange={onFileSelected} />
-                  <button type="button" className="btn btn-outline" onClick={pickFile} disabled={uploadingAttachment} style={{ height: "2.75rem", width: "2.75rem", padding: 0, display: "grid", placeItems: "center", flexShrink: 0 }}>
+                  <button type="button" className="btn btn-outline" onClick={pickFile} disabled={uploadingAttachment} title="Attach a file" aria-label="Attach a file">
                     <Paperclip size={16} />
                   </button>
                   <textarea
@@ -441,11 +443,11 @@ export default function SupportScreen() {
                     onChange={onBodyChange}
                     onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(e); } }}
                     placeholder="Reply..."
+                    aria-label="Reply"
                     rows={1}
                     maxLength={4000}
-                    style={{ resize: "none", height: "2.75rem" }}
                   />
-                  <button type="submit" className="btn btn-primary" style={{ height: "2.75rem", flexShrink: 0 }} disabled={sending || uploadingAttachment || (!body.trim() && !pendingAttachment)}>
+                  <button type="submit" className="btn btn-primary" disabled={sending || uploadingAttachment || (!body.trim() && !pendingAttachment)}>
                     <PaperPlaneTilt size={14} /> Send
                   </button>
                 </div>
