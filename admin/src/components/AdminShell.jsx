@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { ArrowsClockwise, Key, SignOut } from "@phosphor-icons/react";
-import { clearToken, getUser } from "../lib/auth";
-import api from "../lib/api";
+import { getUser } from "../lib/auth";
+import api, { signOutSession } from "../lib/api";
 import Toaster from "./Toaster";
 import SetPasswordModal from "./SetPasswordModal";
 
@@ -42,7 +42,7 @@ export default function AdminShell({ children }) {
   }, []);
 
   const signOut = () => {
-    clearToken();
+    signOutSession();
     navigate("/login");
   };
 

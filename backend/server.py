@@ -11,6 +11,7 @@ import html
 import json
 import uuid
 import string
+import hashlib
 import base64
 import asyncio
 import calendar
@@ -36,6 +37,7 @@ from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, Depend
 from fastapi.responses import StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import DuplicateKeyError
 from pydantic import BaseModel, Field, EmailStr
 
 from groq import AsyncGroq, AuthenticationError as GroqAuthenticationError, RateLimitError as GroqRateLimitError, APIStatusError as GroqAPIStatusError
@@ -290,8 +292,10 @@ def hash_password(password: str) -> str:
 def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain.encode(), hashed.encode())
 
-def create_access_token(user_id: str, email: str) -> str:
-    payload = {"sub": user_id, "email": email, "exp": datetime.now(timezone.utc) + timedelta(days=30), "type": "access"}
+ACCESS_TOKEN_LIFETIME = timedelta(days=30)
+
+def create_access_token(user_id: str, email: str, session_id: str, expires_at: datetime) -> str:
+    payload = {"sub": user_id, "email": email, "sid": session_id, "exp": expires_at, "type": "access"}
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 def _create_pending_token(email: str, name: str, picture: str, extra: Optional[dict] = None) -> str:
@@ -350,6 +354,9 @@ async def _enrich_user(user: dict) -> dict:
     # multiple threads, so this is true if ANY of them has an unread reply.
     thread = await db.support_threads.find_one({"user_id": user["user_id"], "unread_by_user": True}, {"_id": 0, "thread_id": 1})
     user["support_unread"] = bool(thread)
+    # Internal sign-in bookkeeping, only for the admin endpoints.
+    for field in ("last_login_at", "last_active_at", "sessions_revoked_at"):
+        user.pop(field, None)
     return user
 
 async def _create_membership(user_id: str, business_id: str, role: str) -> dict:
@@ -429,6 +436,126 @@ async def _notify(business_id: str, type_: str, title: str, message: str = "", l
     await _push_to_business(business_id, title, message, link)
 
 
+# ---- Login sessions ----
+# One login_sessions document per sign-in. The access token carries its id
+# ("sid"), so ending the document signs that device out. Ended sessions are
+# kept as login history until the TTL index in on_startup removes them.
+ACTIVITY_WRITE_INTERVAL = timedelta(minutes=5)
+
+def _client_app(request: Request) -> str:
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    known = {
+        "http://127.0.0.1:5050": "Desktop", "http://localhost:3000": "Desktop",
+        "http://localhost:5173": "Ledgerly Go", "http://localhost:5174": "Pulse", "http://localhost:5175": "Admin",
+    }
+    for env_var, label in (("FRONTEND_URL", "Desktop"), ("MOBILE_URL", "Ledgerly Go"), ("PULSE_URL", "Pulse"), ("ADMIN_URL", "Admin")):
+        if os.environ.get(env_var):
+            known[os.environ[env_var].rstrip("/")] = label
+    return known.get(origin, "Unknown")
+
+
+async def _mark_login(user_id: str):
+    now = now_utc().isoformat()
+    await db.users.update_one({"user_id": user_id}, {"$set": {"last_login_at": now, "last_active_at": now}})
+
+
+async def _start_session(request: Request, user_id: str, email: str, method: str) -> str:
+    """Records a successful sign-in and returns its access token."""
+    now = now_utc()
+    session_id = str(uuid.uuid4())
+    expires_at = now + ACCESS_TOKEN_LIFETIME
+    await db.login_sessions.insert_one({
+        "session_id": session_id,
+        "user_id": user_id,
+        "app": _client_app(request),
+        "method": method,
+        "created_at": now.isoformat(),
+        "last_active_at": now.isoformat(),
+        "expires_at": expires_at,
+        "ended_at": None,
+    })
+    await _mark_login(user_id)
+    return create_access_token(user_id, email, session_id, expires_at)
+
+
+async def _session_for_token(request: Request, token: str, claims: dict, user: dict) -> Optional[dict]:
+    """The live session behind a verified access token, or None if it was
+    signed out. Tokens issued before sessions were tracked have no "sid": they
+    stay valid, and get a session document the first time they're seen."""
+    if claims.get("sid"):
+        session = await db.login_sessions.find_one({"session_id": claims["sid"], "user_id": user["user_id"]}, {"_id": 0})
+    else:
+        expires_at = datetime.fromtimestamp(claims["exp"], timezone.utc)
+        issued_at = (expires_at - ACCESS_TOKEN_LIFETIME).isoformat()
+        # Checked on every request, since a token that was never seen has no
+        # session document for _revoke_all_sessions to end.
+        if user.get("sessions_revoked_at") and issued_at <= user["sessions_revoked_at"]:
+            return None
+        session_id = "legacy-" + hashlib.sha256(token.encode()).hexdigest()
+        session = await db.login_sessions.find_one({"session_id": session_id}, {"_id": 0})
+        if not session:
+            try:
+                await db.login_sessions.insert_one({
+                    "session_id": session_id, "user_id": user["user_id"], "app": _client_app(request), "method": "unknown",
+                    "created_at": issued_at, "last_active_at": issued_at, "expires_at": expires_at, "ended_at": None,
+                })
+            except DuplicateKeyError:
+                pass  # a parallel request from the same page load got there first
+            await db.users.update_one({"user_id": user["user_id"]}, {"$max": {"last_login_at": issued_at}})
+            session = await db.login_sessions.find_one({"session_id": session_id}, {"_id": 0})
+    return session if session and not session.get("ended_at") else None
+
+
+def _is_background_poll(request: Request) -> bool:
+    """Requests the apps repeat on a timer, which say nothing about whether
+    anyone is actually using them."""
+    path = request.url.path
+    return request.method == "GET" and (path.endswith("/notifications") or "/support/threads" in path)
+
+
+async def _record_activity(request: Request, user: dict, session: Optional[dict] = None):
+    """Best-effort and throttled: never fails a request, and writes at most
+    once per ACTIVITY_WRITE_INTERVAL."""
+    if _is_background_poll(request):
+        return
+    now = now_utc()
+    cutoff = (now - ACTIVITY_WRITE_INTERVAL).isoformat()
+    try:
+        if (user.get("last_active_at") or "") < cutoff:
+            await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"last_active_at": now.isoformat()}})
+        if session and session["last_active_at"] < cutoff:
+            await db.login_sessions.update_one({"session_id": session["session_id"]}, {"$set": {"last_active_at": now.isoformat()}})
+    except Exception:
+        logging.getLogger(__name__).exception("Failed to record activity")
+
+
+def _legacy_session_is_valid(sess: dict) -> bool:
+    expires_at = sess["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at > now_utc()
+
+
+async def _count_active_sessions(user_id: Optional[str] = None) -> int:
+    scope = {"user_id": user_id} if user_id else {}
+    count = await db.login_sessions.count_documents({**scope, "ended_at": None, "expires_at": {"$gt": now_utc()}})
+    async for sess in db.user_sessions.find(scope, {"_id": 0, "expires_at": 1}):
+        count += _legacy_session_is_valid(sess)
+    return count
+
+
+async def _revoke_all_sessions(user_id: str) -> int:
+    """Signs a user out everywhere. Returns how many known sessions ended."""
+    revoked = await _count_active_sessions(user_id)
+    now = now_utc().isoformat()
+    await db.users.update_one({"user_id": user_id}, {"$set": {"sessions_revoked_at": now}})
+    await db.login_sessions.update_many({"user_id": user_id, "ended_at": None}, {"$set": {"ended_at": now}})
+    await db.user_sessions.delete_many({"user_id": user_id})
+    return revoked
+
+
 async def get_current_user(request: Request) -> dict:
     # Try JWT access_token cookie
     token = request.cookies.get("access_token")
@@ -441,7 +568,9 @@ async def get_current_user(request: Request) -> dict:
             payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
             if payload.get("type") == "access":
                 user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
-                if user:
+                session = await _session_for_token(request, token, payload, user) if user else None
+                if session:
+                    await _record_activity(request, user, session)
                     return await _enrich_user(user)
         except (jwt.ExpiredSignatureError, jwt.InvalidTokenError):
             pass
@@ -453,16 +582,11 @@ async def get_current_user(request: Request) -> dict:
             session_token = auth_header[7:]
     if session_token:
         sess = await db.user_sessions.find_one({"session_token": session_token}, {"_id": 0})
-        if sess:
-            expires_at = sess["expires_at"]
-            if isinstance(expires_at, str):
-                expires_at = datetime.fromisoformat(expires_at)
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-            if expires_at > now_utc():
-                user = await db.users.find_one({"user_id": sess["user_id"]}, {"_id": 0, "password_hash": 0})
-                if user:
-                    return await _enrich_user(user)
+        if sess and _legacy_session_is_valid(sess):
+            user = await db.users.find_one({"user_id": sess["user_id"]}, {"_id": 0, "password_hash": 0})
+            if user:
+                await _record_activity(request, user)
+                return await _enrich_user(user)
     raise HTTPException(status_code=401, detail="Not authenticated")
 
 
@@ -758,7 +882,7 @@ async def register(request: Request, payload: RegisterIn, response: Response):
             {"$set": {"active_context": "personal", "currency": payload.currency or "USD", "signup_type": "personal"}},
         )
 
-    token = create_access_token(user_id, email)
+    token = await _start_session(request, user_id, email, "password")
     response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=2592000, path="/")
     user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
     return await _enrich_user(user)
@@ -770,7 +894,7 @@ async def login(request: Request, payload: LoginIn, response: Response):
     user = await db.users.find_one({"email": email})
     if not user or not user.get("password_hash") or not verify_password(payload.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    token = create_access_token(user["user_id"], email)
+    token = await _start_session(request, user["user_id"], email, "password")
     response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=2592000, path="/")
     user.pop("_id", None)
     user.pop("password_hash", None)
@@ -781,7 +905,25 @@ async def login(request: Request, payload: LoginIn, response: Response):
     return {**user_dict, "token": token}
 
 @api_router.post("/auth/logout")
-async def logout(response: Response):
+async def logout(request: Request, response: Response):
+    """Ends this device's session only. Always succeeds for the caller, even
+    with a missing or expired token."""
+    auth_header = request.headers.get("Authorization", "")
+    bearer = auth_header[7:] if auth_header.startswith("Bearer ") else None
+    try:
+        for token in {t for t in (request.cookies.get("access_token"), bearer) if t}:
+            try:
+                claims = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+            except jwt.InvalidTokenError:
+                continue
+            user = await db.users.find_one({"user_id": claims.get("sub")}, {"_id": 0}) if claims.get("type") == "access" else None
+            session = await _session_for_token(request, token, claims, user) if user else None
+            if session:
+                await db.login_sessions.update_one({"session_id": session["session_id"]}, {"$set": {"ended_at": now_utc().isoformat()}})
+        if request.cookies.get("session_token"):
+            await db.user_sessions.delete_one({"session_token": request.cookies["session_token"]})
+    except Exception:
+        logging.getLogger(__name__).exception("Failed to end session on logout")
     response.delete_cookie("access_token", path="/", secure=True, httponly=True, samesite="none")
     response.delete_cookie("session_token", path="/", secure=True, httponly=True, samesite="none")
     return {"success": True}
@@ -831,6 +973,7 @@ async def google_session(payload: GoogleSessionIn, response: Response):
             "expires_at": expires_at.isoformat(),
             "created_at": now_utc().isoformat(),
         })
+        await _mark_login(user_id)
         response.set_cookie("session_token", data["session_token"], httponly=True, secure=True, samesite="none", max_age=604800, path="/")
         user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
         return await _enrich_user(user)
@@ -854,12 +997,13 @@ async def google_session_complete(payload: OAuthCompleteIn, response: Response):
         "expires_at": expires_at.isoformat(),
         "created_at": now_utc().isoformat(),
     })
+    await _mark_login(user_id)
     response.set_cookie("session_token", claims["pending_session_token"], httponly=True, secure=True, samesite="none", max_age=604800, path="/")
     user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
     return await _enrich_user(user)
 
 @api_router.post("/auth/firebase-session")
-async def firebase_session(payload: FirebaseSessionIn, response: Response):
+async def firebase_session(request: Request, payload: FirebaseSessionIn, response: Response):
     if not FIREBASE_PROJECT_ID:
         raise HTTPException(status_code=500, detail="Firebase is not configured on the server")
     try:
@@ -885,7 +1029,7 @@ async def firebase_session(payload: FirebaseSessionIn, response: Response):
             raise HTTPException(status_code=409, detail="This email is already registered with a password. Sign in with your password instead.")
         user_id = existing["user_id"]
         await db.users.update_one({"user_id": user_id}, {"$set": {"name": name, "picture": picture}})
-        token = create_access_token(user_id, email)
+        token = await _start_session(request, user_id, email, "google")
         response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=2592000, path="/")
         user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
         # Also returned in the body, same reason as /auth/login: the mobile PWA
@@ -900,10 +1044,10 @@ async def firebase_session(payload: FirebaseSessionIn, response: Response):
     return {"pending": True, "pending_token": pending_token, "name": name, "email": email}
 
 @api_router.post("/auth/firebase-session/complete")
-async def firebase_session_complete(payload: OAuthCompleteIn, response: Response):
+async def firebase_session_complete(request: Request, payload: OAuthCompleteIn, response: Response):
     claims = _verify_pending_token(payload.pending_token)
     user_id, email = await _register_from_pending(claims, payload)
-    token = create_access_token(user_id, email)
+    token = await _start_session(request, user_id, email, "google")
     response.set_cookie("access_token", token, httponly=True, secure=True, samesite="none", max_age=2592000, path="/")
     user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
     user_dict = await _enrich_user(user)
@@ -2424,6 +2568,7 @@ async def _delete_user_and_data(user_id: str):
 
     await db.ai_conversations.delete_many({"user_id": user_id})
     await db.user_sessions.delete_many({"user_id": user_id})
+    await db.login_sessions.delete_many({"user_id": user_id})
     # Ledgerly Personal is user_id-scoped (not business-scoped), so it isn't
     # covered by the per-business wipe above and has to be cleared separately.
     await db.personal_transactions.delete_many({"user_id": user_id})
@@ -2756,10 +2901,13 @@ async def _log_admin_action(admin: dict, action: str, target_type: str, target_i
     })
 
 
-async def _last_active(user_id: str) -> Optional[str]:
-    """Most recent created_at across everything this user has authored -
-    business transactions/invoices plus Ledgerly Personal transactions - as a
-    quick signal of whether an account is actually being used."""
+async def _last_active(user: dict) -> Optional[str]:
+    """When this user last used any of the apps. Accounts not seen since
+    activity tracking was added fall back to the newest transaction/invoice
+    they created."""
+    if user.get("last_active_at"):
+        return user["last_active_at"]
+    user_id = user["user_id"]
     dates = []
     for coll in (db.transactions, db.invoices, db.personal_transactions):
         doc = await coll.find_one({"user_id": user_id}, {"_id": 0, "created_at": 1}, sort=[("created_at", -1)])
@@ -2811,7 +2959,7 @@ async def admin_list_users(admin=Depends(require_admin)):
             or u.get("signup_type") == "personal"
             or u.get("used_personal") is True
         )
-        u["last_active"] = await _last_active(u["user_id"])
+        u["last_active"] = await _last_active(u)
     return {"total": len(users), "users": users}
 
 
@@ -2833,13 +2981,17 @@ async def admin_get_user(target_user_id: str, admin=Depends(require_admin)):
         "bills": await db.personal_bills.count_documents({"user_id": target_user_id}),
         "goals": await db.personal_savings_goals.count_documents({"user_id": target_user_id}),
     }
-    active_sessions = await db.user_sessions.count_documents({"user_id": target_user_id})
+    recent_logins = await db.login_sessions.find(
+        {"user_id": target_user_id},
+        {"_id": 0, "app": 1, "method": 1, "created_at": 1, "last_active_at": 1, "ended_at": 1},
+    ).sort("created_at", -1).to_list(10)
     return {
         "user": target,
         "memberships": memberships_out,
         "personal_counts": personal_counts,
-        "active_sessions": active_sessions,
-        "last_active": await _last_active(target_user_id),
+        "active_sessions": await _count_active_sessions(target_user_id),
+        "recent_logins": recent_logins,
+        "last_active": await _last_active(target),
     }
 
 
@@ -2862,10 +3014,10 @@ async def admin_update_user(target_user_id: str, payload: AdminUserUpdateIn, adm
 
 @api_router.post("/admin/users/{target_user_id}/revoke-sessions")
 async def admin_revoke_sessions(target_user_id: str, admin=Depends(require_admin)):
-    res = await db.user_sessions.delete_many({"user_id": target_user_id})
+    revoked = await _revoke_all_sessions(target_user_id)
     target = await db.users.find_one({"user_id": target_user_id}, {"_id": 0, "email": 1})
-    await _log_admin_action(admin, "revoke_sessions", "user", target_user_id, target["email"] if target else None, {"revoked": res.deleted_count})
-    return {"revoked": res.deleted_count}
+    await _log_admin_action(admin, "revoke_sessions", "user", target_user_id, target["email"] if target else None, {"revoked": revoked})
+    return {"revoked": revoked}
 
 
 @api_router.post("/admin/users/{target_user_id}/reset-password")
@@ -2882,7 +3034,7 @@ async def admin_reset_password(target_user_id: str, admin=Depends(require_admin)
         raise HTTPException(status_code=404, detail="User not found")
     temp_password = secrets.token_urlsafe(9)
     await db.users.update_one({"user_id": target_user_id}, {"$set": {"password_hash": hash_password(temp_password)}})
-    await db.user_sessions.delete_many({"user_id": target_user_id})
+    await _revoke_all_sessions(target_user_id)
     await _log_admin_action(admin, "reset_password", "user", target_user_id, target["email"])
     return {"temporary_password": temp_password}
 
@@ -3022,18 +3174,6 @@ async def admin_analytics(admin=Depends(require_admin)):
 async def admin_health(admin=Depends(require_admin)):
     today = now_utc().date().isoformat()
 
-    sessions = await db.user_sessions.find({}, {"_id": 0, "expires_at": 1}).to_list(5000)
-    now = now_utc()
-
-    def _still_valid(expires_at) -> bool:
-        if isinstance(expires_at, str):
-            expires_at = datetime.fromisoformat(expires_at)
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        return expires_at > now
-
-    active_sessions = sum(1 for s in sessions if _still_valid(s["expires_at"]))
-
     businesses_today = await db.businesses.find(
         {"ai_shared_usage_date": today}, {"_id": 0, "name": 1, "ai_shared_usage_count": 1}
     ).to_list(1000)
@@ -3043,8 +3183,8 @@ async def admin_health(admin=Depends(require_admin)):
     return {
         "total_users": await db.users.count_documents({}),
         "total_businesses": await db.businesses.count_documents({}),
-        "active_sessions": active_sessions,
-        "total_sessions": len(sessions),
+        "active_sessions": await _count_active_sessions(),
+        "active_users_7d": await db.users.count_documents({"last_active_at": {"$gte": (now_utc() - timedelta(days=7)).isoformat()}}),
         "ai_shared_daily_limit": SHARED_AI_DAILY_LIMIT,
         "ai_shared_usage_today": ai_usage_today,
         "businesses_at_ai_cap_today": businesses_at_ai_cap,
@@ -3507,6 +3647,10 @@ async def on_startup():
     await db.employees.create_index([("business_id", 1)])
     await db.payroll_runs.create_index([("business_id", 1), ("period_end", -1)])
     await db.user_sessions.create_index("session_token")
+    await db.login_sessions.create_index("session_id", unique=True)
+    await db.login_sessions.create_index([("user_id", 1), ("created_at", -1)])
+    # Login history is dropped 90 days after the session would have expired.
+    await db.login_sessions.create_index("expires_at", expireAfterSeconds=90 * 24 * 3600)
     await db.ai_conversations.create_index([("user_id", 1), ("business_id", 1), ("updated_at", -1)])
     await db.admin_audit_log.create_index([("timestamp", -1)])
     # Support threads used to be one-per-user (unique index on user_id alone)

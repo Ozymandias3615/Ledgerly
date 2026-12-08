@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Article, PiggyBank, Calendar, Target, Receipt, CaretRight, SignOut, Bell, Gear, ChatCircle } from "@phosphor-icons/react";
-import api from "../lib/api";
-import { clearToken, getUser } from "../lib/auth";
+import api, { signOutSession } from "../lib/api";
+import { getUser } from "../lib/auth";
 import { fmtAmount } from "../lib/format";
 import { useUnreadCount } from "../lib/notifications";
 import { useSupportUnread } from "../lib/support";
@@ -56,7 +56,7 @@ export default function HomeScreen() {
     // Best-effort - the subscription record just goes stale (and gets
     // pruned on its next 404/410) if this fails for any reason.
     await unsubscribeFromPush().catch(() => {});
-    clearToken();
+    signOutSession();
     navigate("/login");
   };
 

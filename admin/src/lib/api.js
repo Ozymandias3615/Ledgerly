@@ -30,5 +30,16 @@ client.interceptors.response.use(
   }
 );
 
+// Ends this device's session on the server, then signs out locally. The token
+// is passed explicitly because it's cleared before the request interceptor runs.
+// Not awaited: signing out must work offline and while the API is waking up.
+export function signOutSession() {
+  const token = getToken();
+  if (token) {
+    client.post("/auth/logout", null, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+  }
+  clearToken();
+}
+
 export default client;
 export { API };

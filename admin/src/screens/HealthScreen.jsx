@@ -143,7 +143,7 @@ export default function HealthScreen() {
           <div className="stat-grid" style={{ marginBottom: "1.5rem" }}>
             <StatCard label="Total users" value={health.total_users} />
             <StatCard label="Total businesses" value={health.total_businesses} />
-            <StatCard label="Active sessions" value={health.active_sessions} hint={`${health.total_sessions} total`} />
+            <StatCard label="Active sessions" value={health.active_sessions} hint={`${health.active_users_7d ?? 0} user(s) active in the last 7 days`} />
             <StatCard label="Push subscriptions" value={health.push_subscriptions} hint={`${health.push_subscribed_users} user(s)`} />
           </div>
 

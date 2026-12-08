@@ -11,13 +11,23 @@ function formatDate(iso) {
   return new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
-function formatRelative(iso) {
-  if (!iso) return "Never";
-  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
+// Counts calendar days, so 11pm last night reads as "Yesterday", not "Today".
+function formatRelative(iso, empty = "Never") {
+  if (!iso) return empty;
+  const then = new Date(iso);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 86400000);
+  const time = then.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (days <= 0) return `Today, ${time}`;
+  if (days === 1) return `Yesterday, ${time}`;
   if (days < 30) return `${days}d ago`;
   return formatDate(iso);
+}
+
+const METHOD_LABELS = { password: "password", google: "Google" };
+
+function loginStatus(login) {
+  if (login.ended_at) return "Signed out";
+  return `Active ${formatRelative(login.last_active_at)}`;
 }
 
 function UserDetailModal({ userId, onClose, onChanged }) {
@@ -26,6 +36,7 @@ function UserDetailModal({ userId, onClose, onChanged }) {
   const [email, setEmail] = useState("");
   const [pendingDelete, setPendingDelete] = useState(false);
   const [pendingReset, setPendingReset] = useState(false);
+  const [pendingRevoke, setPendingRevoke] = useState(false);
   const [resetPassword, setResetPassword] = useState(null);
 
   useEffect(() => {
@@ -46,10 +57,15 @@ function UserDetailModal({ userId, onClose, onChanged }) {
     }
   };
 
-  const revokeSessions = async () => {
+  const refreshSessions = () =>
+    api.get(`/admin/users/${userId}`).then(({ data }) => setDetail(data)).catch(() => {});
+
+  const confirmRevoke = async () => {
+    setPendingRevoke(false);
     try {
-      const { data } = await api.post(`/admin/users/${userId}/revoke-sessions`);
-      toast.success(`Revoked ${data.revoked} session(s)`);
+      await api.post(`/admin/users/${userId}/revoke-sessions`);
+      toast.success("Signed out of every device");
+      refreshSessions();
     } catch {
       toast.error("Failed to revoke sessions");
     }
@@ -60,6 +76,7 @@ function UserDetailModal({ userId, onClose, onChanged }) {
     try {
       const { data } = await api.post(`/admin/users/${userId}/reset-password`);
       setResetPassword(data.temporary_password);
+      refreshSessions();
     } catch (err) {
       toast.error(err.response?.data?.detail || "Failed to reset password");
     }
@@ -91,7 +108,9 @@ function UserDetailModal({ userId, onClose, onChanged }) {
             <button className="btn btn-outline" onClick={saveDetails}><PencilSimple size={14} /> Save</button>
           </div>
           <p className="muted" style={{ marginTop: "0.5rem", marginBottom: 0 }}>{detail.user.auth_provider} · Joined {formatDate(detail.user.created_at)}</p>
-          <p className="muted" style={{ marginTop: "0.15rem", fontSize: "0.75rem" }}>Last active: {formatRelative(detail.last_active)}</p>
+          <p className="muted" style={{ marginTop: "0.15rem", fontSize: "0.75rem" }}>
+            Last login: {formatRelative(detail.user.last_login_at, "not recorded yet")} · Last active: {formatRelative(detail.last_active)}
+          </p>
 
           <div className="modal-section">
             <div className="modal-section-label">Businesses</div>
@@ -117,9 +136,26 @@ function UserDetailModal({ userId, onClose, onChanged }) {
             </div>
           </div>
 
+          <div className="modal-section">
+            <div className="modal-section-label">Recent logins</div>
+            {!detail.recent_logins?.length ? (
+              <p className="muted">None recorded yet.</p>
+            ) : (
+              detail.recent_logins.map((l) => (
+                <div key={`${l.created_at}-${l.app}`} className="list-row">
+                  <span>
+                    {formatRelative(l.created_at)}
+                    <span className="muted"> · {l.app}{METHOD_LABELS[l.method] ? `, ${METHOD_LABELS[l.method]}` : ""}</span>
+                  </span>
+                  <span className="muted" style={{ fontSize: "0.75rem" }}>{loginStatus(l)}</span>
+                </div>
+              ))
+            )}
+          </div>
+
           <div className="modal-section row-between">
             <span className="muted">{detail.active_sessions} active session(s)</span>
-            <button className="btn btn-outline" onClick={revokeSessions}><SignOut size={14} /> Revoke all sessions</button>
+            <button className="btn btn-outline" onClick={() => setPendingRevoke(true)}><SignOut size={14} /> Revoke all sessions</button>
           </div>
 
           <div className="modal-section row-between">
@@ -131,6 +167,15 @@ function UserDetailModal({ userId, onClose, onChanged }) {
             <button className="btn btn-destructive" onClick={() => setPendingDelete(true)}><Trash size={14} /> Delete account</button>
           </div>
         </>
+      )}
+      {pendingRevoke && (
+        <ConfirmModal
+          title="Sign this user out everywhere?"
+          description="They'll be signed out of every device and app, and will need to log in again. Their data isn't affected."
+          confirmLabel="Sign out everywhere"
+          onConfirm={confirmRevoke}
+          onClose={() => setPendingRevoke(false)}
+        />
       )}
       {pendingReset && (
         <ConfirmModal
@@ -232,14 +277,14 @@ export default function UsersScreen() {
         <table>
           <thead>
             <tr>
-              <th>Name</th><th>Email</th><th>Business</th><th>Personal</th><th>Sign-in method</th><th>Joined</th><th>Last active</th>
+              <th>Name</th><th>Email</th><th>Business</th><th>Personal</th><th>Sign-in method</th><th>Joined</th><th>Last login</th><th>Last active</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={7} className="empty-row">Loading...</td></tr>
+              <tr><td colSpan={8} className="empty-row">Loading...</td></tr>
             ) : filtered.length === 0 ? (
-              <tr><td colSpan={7} className="empty-row">No users found.</td></tr>
+              <tr><td colSpan={8} className="empty-row">No users found.</td></tr>
             ) : filtered.map((u) => (
               <tr key={u.user_id} className="clickable" onClick={() => setSelected(u.user_id)}>
                 <td>{u.name || "—"}</td>
@@ -248,6 +293,7 @@ export default function UsersScreen() {
                 <td className="muted">{u.has_personal ? "✓ Personal" : "—"}</td>
                 <td><span className="badge">{u.auth_provider || "unknown"}</span></td>
                 <td className="muted">{formatDate(u.created_at)}</td>
+                <td className="muted">{formatRelative(u.last_login_at, "—")}</td>
                 <td className="muted">{formatRelative(u.last_active)}</td>
               </tr>
             ))}
